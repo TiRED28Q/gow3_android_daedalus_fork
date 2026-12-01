@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: bionic-apk-${{ github.ref }}
@@ -24,22 +24,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Apply Mali readback optimization and persist source changes
-        shell: bash
-        run: |
-          set -euo pipefail
-          patch_parts=(.mali-readback-patch.part.*)
-          if [[ -f "${patch_parts[0]}" ]]; then
-            cat "${patch_parts[@]}" | base64 --decode | python3 -c 'import sys, zlib; sys.stdout.buffer.write(zlib.decompress(sys.stdin.buffer.read()))' > "$RUNNER_TEMP/mali-readback-optimization.patch"
-            git apply --check "$RUNNER_TEMP/mali-readback-optimization.patch"
-            git apply "$RUNNER_TEMP/mali-readback-optimization.patch"
-            rm -f "${patch_parts[@]}"
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -A
-            git commit -m "Optimize Mali ARM64 readback waits [skip ci]"
-            git push origin "HEAD:${GITHUB_REF_NAME}"
-          fi
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
