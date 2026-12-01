@@ -58,4 +58,41 @@ int main() {
         published_released += entry.valid && !entry.watched;  // still published, no watcher left
     });
     assert(watched == 2 && published_released == 1);
+
+    // A precise write-only scalar store covering every byte of a pending small copy
+    // supersedes the GPU result. Its staging payload remains queued until the GPU tick retires.
+    queue.Push(0x30000000, 4, 11, 8);
+    assert(queue.SupersedeCovered(0x2ffffffe, 8, 64 << 10,
+                                  [](auto&) {}) == 1);
+    assert(queue.RequiredTick(0x30000000, 4) == 0);
+    bool retired_without_publish = false;
+    queue.Retire([](auto tick) { return tick >= 11; }, [&](auto& entry) {
+        retired_without_publish = !entry.valid && !entry.watched && entry.payload == 8;
+    });
+    assert(retired_without_publish);
+
+    // Partial overlaps are not safe to discard and still require the GPU result.
+    queue.Push(0x30001000, 8, 12, 9);
+    assert(queue.SupersedeCovered(0x30001000, 4, 64 << 10,
+                                  [](auto&) {}) == 0);
+    assert(queue.RequiredTick(0x30001000, 4) == 12);
+    queue.Retire([](auto) { return true; }, [](auto&) {});
+
+    // Large, wrapped and empty writes must never supersede a pending copy.
+    queue.Push(0x30002000, 8, 13, 10);
+    assert(queue.SupersedeCovered(0x30002000, 8, 4, [](auto&) {}) == 0);
+    assert(queue.SupersedeCovered(UINT64_MAX - 2, 8, 64 << 10, [](auto&) {}) == 0);
+    assert(queue.SupersedeCovered(0x30002000, 0, 64 << 10, [](auto&) {}) == 0);
+    assert(queue.RequiredTick(0x30002000, 8) == 13);
+    queue.Retire([](auto) { return true; }, [](auto&) {});
+
+    // Wrapping ranges are ambiguous and must never release a page watcher.
+    queue.Push(0x40000000, 4, 14, 11);
+    assert(queue.ReleaseOutside(UINT64_MAX - 3, 8, 64 << 10, release) == 0);
+    assert(queue.RequiredTick(0x40000000, 4) == 14);
+    queue.Retire([](auto) { return true; }, [](auto&) {});
+    queue.Push(UINT64_MAX - 3, 8, 15, 12);
+    assert(queue.ReleaseOutside(UINT64_MAX - 16, 8, 64 << 10, release) == 0);
+    assert(queue.RequiredTick(UINT64_MAX - 16, 8) == 15);
+    queue.Retire([](auto) { return true; }, [](auto&) {});
 }

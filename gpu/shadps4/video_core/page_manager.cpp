@@ -76,7 +76,12 @@ struct PageManager::Impl {
         }
         if (Common::IsWriteError(context)) {
             Gow3Stats::Timer timer{Gow3Stats::t_write_faults};
-            return rasterizer->OnWriteFault(addr, is_gpu_thread);
+            VAddr write_address = addr;
+            u64 write_size = 0;
+            if (rasterizer->GetTextureCache().NeedsPreciseReadbackWriteFault()) {
+                write_size = Common::GetWriteAccessSize(context, addr, write_address);
+            }
+            return rasterizer->OnWriteFault(write_address, is_gpu_thread, write_size);
         } else {
             Gow3Stats::read_faults.fetch_add(1, std::memory_order_relaxed);
             Gow3Stats::Timer timer{Gow3Stats::t_read_faults};

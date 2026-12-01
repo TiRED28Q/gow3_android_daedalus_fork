@@ -132,8 +132,15 @@ public:
     /// Schedules a copy of pending images for download back to CPU memory.
     void ProcessDownloadImages();
     bool ResolveReadbacks(VAddr address, u64 size, bool assume_locks = true,
-                          ReadbackSource source = ReadbackSource::Unknown);
+                          ReadbackSource source = ReadbackSource::Unknown,
+                          bool exact_write_range = false);
     void CancelReadbacks(VAddr address, u64 size);
+
+    /// Whether a scalar-store decode could currently supersede a stale readback. Avoids
+    /// decoding ARM64 instructions on ordinary write faults when the queue is empty.
+    [[nodiscard]] bool NeedsPreciseReadbackWriteFault() const noexcept {
+        return stale_readbacks && has_pending_readbacks.load(std::memory_order_relaxed);
+    }
 
     /// Retrieves the image handle of the image with the provided attributes.
     [[nodiscard]] ImageId FindImage(ImageDesc& desc, bool exact_fmt = false);
@@ -504,7 +511,7 @@ private:
     std::array<PartialViewStat, 16> partial_view_stats{};
     u64 partial_views = 0;
     void NotePartialView(const ImageInfo& request, const ImageInfo& used, BindingType binding);
-    u64 readbacks_released = 0;
+    u64 readbacks_released = 0, readbacks_superseded = 0;
     ReadbackQueue<Vulkan::StagingBufferRef> pending_readbacks;
     std::mutex readback_mutex;
     std::atomic<bool> has_pending_readbacks{false};

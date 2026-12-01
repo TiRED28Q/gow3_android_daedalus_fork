@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include "common/arch.h"
+#include "common/arm64_store_decode.h"
 #include "common/signal_context.h"
 
 #ifdef _WIN32
@@ -41,25 +41,8 @@ void* GetRip(void* ctx) {
 // gow3: the kernel stores the data abort's ESR in a record of the signal frame's reserved area
 // (struct esr_context of <asm/sigcontext.h>, which conflicts with glibc's signal headers).
 static uint64_t FaultEsr(void* ctx) {
-    struct Record {
-        uint32_t magic, size;
-        uint64_t esr;
-    };
-    constexpr uint32_t EsrMagic = 0x45535201;
     const auto& mcontext = ((ucontext_t*)ctx)->uc_mcontext;
-    const auto* reserved = reinterpret_cast<const unsigned char*>(mcontext.__reserved);
-    for (size_t offset = 0; offset + 8 <= sizeof(mcontext.__reserved);) {
-        Record record;
-        std::memcpy(&record, reserved + offset, std::min(sizeof(record), sizeof(mcontext.__reserved) - offset));
-        if (record.magic == 0 || record.size == 0) {
-            break;
-        }
-        if (record.magic == EsrMagic) {
-            return record.esr;
-        }
-        offset += record.size;
-    }
-    return 0;
+    return Common::Arm64::FindEsrContext(mcontext.__reserved, sizeof(mcontext.__reserved));
 }
 #endif
 
@@ -78,6 +61,37 @@ bool IsWriteError(void* ctx) {
     return FaultEsr(ctx) & 0x40; // ESR_ELx.WnR
 #else
 #error "Unsupported architecture"
+#endif
+}
+
+u64 GetWriteAccessSize(void* ctx, u64 fault_address, u64& access_address) {
+#if defined(__linux__) && defined(ARCH_ARM64)
+    const uint64_t esr = FaultEsr(ctx);
+    constexpr uint64_t EsrWnr = 1ull << 6;
+    constexpr uint64_t EsrIsv = 1ull << 24;
+    if ((esr & (EsrWnr | EsrIsv)) != (EsrWnr | EsrIsv)) {
+        return 0;
+    }
+    uint32_t instruction{};
+    std::memcpy(&instruction, GetRip(ctx), sizeof(instruction));
+    const u64 size = Common::Arm64::ScalarStoreSize(instruction, esr);
+    if (!size) {
+        return 0;
+    }
+    const auto& mcontext = ((ucontext_t*)ctx)->uc_mcontext;
+    u64 effective_address{};
+    if (!Common::Arm64::ScalarStoreAddress(instruction, size, mcontext.regs, mcontext.sp,
+                                           effective_address) ||
+        effective_address != fault_address) {
+        return 0;
+    }
+    access_address = effective_address;
+    return size;
+#else
+    (void)ctx;
+    (void)fault_address;
+    (void)access_address;
+    return 0;
 #endif
 }
 

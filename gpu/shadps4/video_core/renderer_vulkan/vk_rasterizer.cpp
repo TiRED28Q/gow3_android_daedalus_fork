@@ -3221,21 +3221,29 @@ u32 Rasterizer::ReadDataFromGds(u32 gds_offset) {
     return value;
 }
 
-bool Rasterizer::InvalidateMemory(VAddr addr, u64 size, bool assume_locks) {
+bool Rasterizer::InvalidateMemory(VAddr addr, u64 size, bool assume_locks,
+                                  bool exact_write_range) {
     DrainDrawPipe();
     if (!IsMapped(addr, size)) {
         // Not GPU mapped memory, can skip invalidation logic entirely.
         return false;
     }
-    texture_cache.ResolveReadbacks(addr, size, assume_locks, VideoCore::ReadbackSource::CpuWrite);
+    texture_cache.ResolveReadbacks(addr, size, assume_locks,
+                                   VideoCore::ReadbackSource::CpuWrite, exact_write_range);
     buffer_cache.InvalidateMemory(addr, size, assume_locks);
     texture_cache.InvalidateMemory(addr, size);
     return true;
 }
 
-bool Rasterizer::OnWriteFault(VAddr addr, bool assume_locks) {
+bool Rasterizer::OnWriteFault(VAddr addr, bool assume_locks, u64 write_size) {
     DrainDrawPipe();
-    if (!InvalidateMemory(addr, 8, assume_locks)) {
+    // Unknown or unsupported faulting instructions retain the conservative 8-byte range,
+    // but must not use exact-byte readback shortcuts.
+    const bool exact_write_range = write_size != 0;
+    if (!exact_write_range) {
+        write_size = 8;
+    }
+    if (!InvalidateMemory(addr, write_size, assume_locks, exact_write_range)) {
         return false;
     }
     buffer_cache.ExtendWriteFault(addr);

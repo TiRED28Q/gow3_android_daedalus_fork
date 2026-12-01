@@ -102,14 +102,21 @@ void TextureCache::RetireReadbacks() {
 }
 
 bool TextureCache::ResolveReadbacks(VAddr address, u64 size, bool assume_locks,
-                                    ReadbackSource source) {
+                                    ReadbackSource source, bool exact_write_range) {
     if (!deferred_readbacks || !has_pending_readbacks.load(std::memory_order_acquire)) return false;
     {
         std::scoped_lock lock{readback_mutex};
         // Stale mode, byte rule: God of War III writes every frame to the page that holds a
         // 1x1 exposure copy, but not to its bytes. That write need not wait for the GPU: the
         // copy only stops protecting its page and is still published when the GPU is done.
-        if (stale_readbacks && source == ReadbackSource::CpuWrite) {
+        // The byte-range shortcuts are safe only when the fault handler decoded the exact
+        // write-only store. Unknown/atomic/vector writes keep the page-level wait conservative.
+        if (stale_readbacks && source == ReadbackSource::CpuWrite && exact_write_range) {
+            // A decoded scalar STR/STUR that covers the *entire* small pending copy makes the
+            // GPU result obsolete. Remove its watcher, but keep the staging allocation queued
+            // until the associated GPU tick is free.
+            readbacks_superseded += pending_readbacks.SupersedeCovered(address, size, 64_KB,
+                [this](auto& entry) { WatchReadback<false>(entry.address, entry.size); });
             readbacks_released += pending_readbacks.ReleaseOutside(address, size, 64_KB,
                 [this](auto& entry) { WatchReadback<false>(entry.address, entry.size); });
         }
@@ -271,6 +278,11 @@ void TextureCache::ProcessDownloadImages() {
                         std::bit_cast<u8*>(copy->guest_address), copy->staging.mapped, copy->size);
                     runtime.GetStagingPool().FreeDeferred(copy->staging);
                 } else {
+                    // Publish the non-empty state while readback_mutex is held, before
+                    // installing page watchers. A fault racing with watcher installation will
+                    // then enter ResolveReadbacks and block on this mutex until the queue entry
+                    // has been pushed, instead of incorrectly seeing an empty queue.
+                    has_pending_readbacks.store(true, std::memory_order_release);
                     WatchReadback<true>(copy->guest_address, copy->size);
                     if (Vulkan::WaitDiagnostics::Enabled()) {
                         // Which images go back to RAM each frame (the report lists the busiest).
@@ -287,7 +299,6 @@ void TextureCache::ProcessDownloadImages() {
                     }
                     pending_readbacks.Push(copy->guest_address, copy->size,
                         scheduler.CurrentTick(), copy->staging);
-                    has_pending_readbacks.store(true, std::memory_order_release);
                     ++readbacks_queued;
                     readbacks_peak_bytes = std::max(readbacks_peak_bytes, pending_readbacks.Bytes());
                 }
@@ -309,7 +320,10 @@ void TextureCache::ProcessDownloadImages() {
                 if (stale_readbacks) {
                     std::printf("Readback byte rule: %llu CPU writes went on without waiting\n",
                                 static_cast<unsigned long long>(readbacks_released));
+                    std::printf("Readback copies superseded by full scalar stores: %llu\n",
+                                static_cast<unsigned long long>(readbacks_superseded));
                     readbacks_released = 0;
+                    readbacks_superseded = 0;
                 }
                 std::ranges::sort(readback_images, std::greater{}, &ReadbackImageStat::copies);
                 for (u32 i = 0; i < 4 && readback_images[i].copies; ++i) {
