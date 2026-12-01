@@ -30,7 +30,7 @@ jobs:
           set -euo pipefail
           patch_parts=(.mali-readback-patch.part.*)
           if [[ -f "${patch_parts[0]}" ]]; then
-            cat "${patch_parts[@]}" | base64 --decode | gzip -dc > "$RUNNER_TEMP/mali-readback-optimization.patch"
+            cat "${patch_parts[@]}" | base64 --decode | python3 -c 'import sys, zlib; sys.stdout.buffer.write(zlib.decompress(sys.stdin.buffer.read()))' > "$RUNNER_TEMP/mali-readback-optimization.patch"
             git apply --check "$RUNNER_TEMP/mali-readback-optimization.patch"
             git apply "$RUNNER_TEMP/mali-readback-optimization.patch"
             rm -f "${patch_parts[@]}"
